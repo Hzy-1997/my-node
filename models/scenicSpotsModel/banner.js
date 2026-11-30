@@ -20,7 +20,7 @@ const Banner = sequelize.define('Banner', {
     positionCode: {
         type: DataTypes.STRING(50),
         allowNull: false,
-        comment: '位置编码 (如: HOME_BANNER, PERFORMANCE_BANNER)',
+        comment: '位置编码 ',
         validate: {
             notEmpty: true
         }

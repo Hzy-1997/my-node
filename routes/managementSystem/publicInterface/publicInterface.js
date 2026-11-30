@@ -763,8 +763,13 @@ function allowedCategory(category) {
     const ALLOWED_CATEGORIES = [
         'avatar', // 用户头像
         'ticket', // 票务图片
+<<<<<<< HEAD
         'banner', // 轮播图
         'popup', // 弹窗图片
+=======
+        'banner', // 轮播图图片
+        'popup', // 弹出图片
+>>>>>>> dbe2ac8 (feat:更新了轮播图接口，更新了弹窗接口，两个接口从新写入到了小程序接口那一侧)
         'performance', // 演出图片
         'hotel', // 酒店图片
         'package', // 套餐图片
