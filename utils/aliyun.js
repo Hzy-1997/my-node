@@ -20,6 +20,8 @@ const ALLOWED_CATEGORIES = [
     'banner', // 轮播图
     'popup', // 弹窗图片
     'ticket', // 票务图片
+    'banner', // 轮播图图片
+    'popup', // 弹出图片
     'performance', // 演出图片
     'hotel', // 酒店图片
     'package', // 套餐图片

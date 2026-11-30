@@ -12,7 +12,7 @@
  * @Author: sueRimn
  * @Date: 2025-07-17 15:47:46
  * @LastEditors: Please set LastEditors
- * @LastEditTime: 2026-11-17 15:24:33
+ * @LastEditTime: 2026-11-30 16:27:47
  */
 var express = require('express');
 const { checkToken } = require("../utils/jwt.js")
@@ -43,20 +43,24 @@ router.use("/package", require("./managementSystem/comboRouter/index.js"))
 router.use("/appointment", require("./managementSystem/appointmentRouter/index.js"))
 // 游客服务与意见建议  智能问答
 router.use("/serviceSuggestions", require("./managementSystem/serviceRouter/index.js"))
+// 联系电话管理
+router.use("/contactPhone", require("./managementSystem/contactPhoneRouter/index.js"))
+
+// 演出管理
+router.use("/performance", require("./managementSystem/scenicSpotsRouter/index.js"))
+
+// 操作日志
+router.use("/log", checkToken, require("./managementSystem/operLogRouter/index.js"))
+// 字典管理
+router.use("/dict", checkToken, require("./managementSystem/dictTypeRouter/index.js"))
 
 
 // 支付宝支付（秒杀抢票相关）
 router.use("/alipay", require("./managementSystem/payment/index.js"))
 // 公共接口（支付/回调/退款，所有业务共用）
 router.use("/public", require("./managementSystem/publicInterface/index.js"))
-// 操作日志
-router.use("/log", checkToken, require("./managementSystem/operLogRouter/index.js"))
-// 字典管理
-router.use("/dict", checkToken, require("./managementSystem/dictTypeRouter/index.js"))
-// 联系电话管理
-router.use("/contactPhone", require("./managementSystem/contactPhoneRouter/index.js"))
-// 演出管理
-router.use("/performance", require("./managementSystem/scenicSpotsRouter/index.js"))
+
+
 
 
 
@@ -81,6 +85,8 @@ router.use("/wx/scenicBus", require("./mobileApp/scenicBusRouter/index.js"))
 router.use("/wx/parking", require("./mobileApp/parkingRouter/index.js"))
 // 订阅提醒
 router.use("/wx/subscribe", require("./mobileApp/subscribeRouter/index.js"))
+// 展示位（轮播图/弹窗图片）
+router.use("/wx/display", require("./mobileApp/displayRouter/index.js"))
 
 
 // // 餐饮信息
