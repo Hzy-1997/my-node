@@ -167,13 +167,13 @@ exports.queryPayStatus = async (req, res) => {
             return res.json(util.fail('订单不存在'));
         }
 
-        // 2. 检查本地订单状态：若已不是"待支付"(status!==1)，直接返回当前状态
+        // 2. 检查本地订单状态：若已不是"待支付"(payStatus!==1)，直接返回当前状态
         const currentStatus = order[matchedHandler.statusField];
         if (currentStatus !== 1) {
             return res.json(util.success('订单已处理', {
                 orderNumber: outTradeNo,
                 localStatus: currentStatus,
-                alreadyPaid: [2, 4].includes(currentStatus),
+                alreadyPaid: [2, 3].includes(currentStatus),
                 queued: false,
             }));
         }
@@ -375,7 +375,7 @@ const restoreHotelStock = async (order, orderNumber) => {
 /**
  * 停车场退款后释放车位时段
  * 车位可用性由"时段重叠判断"实现，无需回补 Parking.availableCount 计数器；
- * 退款时 updateRefunded 已将预约单置为已取消（status=2），时段自动释放
+ * 退款时 updateRefunded 已将预约单 payStatus 置为已退款(4)，时段自动释放
  */
 const restoreParkingStock = async (order, orderNumber) => {
     try {
@@ -397,8 +397,8 @@ const refundHandlers = {
     ticket: {
         orderType: 1,
         model: Order,
-        statusField: 'orderStatus',         // 状态字段名
-        refundableStatuses: [2, 4],         // 可退款状态：已支付/已完成
+        statusField: 'payStatus',            // 状态字段名
+        refundableStatuses: [2, 3],          // 可退款状态：已支付/已完成
         amountField: 'orderAmount',
         // 计算退款金额（票务：全额退）
         calcRefund: (order, { forceRefund, reason }) => ({
@@ -407,11 +407,11 @@ const refundHandlers = {
             refundRuleDesc: '',
             isForceRefundFlag: false,
         }),
-        // 更新订单状态为已退款
+        // 更新订单状态为已退款（payStatus=4，履约状态不再单独标记）
         updateRefunded: (orderNumber, refundAmount, transaction) => Order.update({
-            orderStatus: 5,
+            payStatus: 4,
             refundAmount,
-            verifyStatus: 3
+            refundTime: new Date(),
         }, { where: { orderNumber }, transaction }),
         // 恢复库存
         restoreStock: restoreTicketStock,
@@ -426,8 +426,8 @@ const refundHandlers = {
     package: {
         orderType: 2,
         model: PackageOrderDetail,
-        statusField: 'orderStatus',
-        refundableStatuses: [2, 4],
+        statusField: 'payStatus',
+        refundableStatuses: [2, 3],
         amountField: 'orderAmount',
         calcRefund: (order) => ({
             refundAmount: order.orderAmount,
@@ -436,9 +436,9 @@ const refundHandlers = {
             isForceRefundFlag: false,
         }),
         updateRefunded: (orderNumber, refundAmount, transaction) => PackageOrderDetail.update({
-            orderStatus: 5,
+            payStatus: 4,
             refundAmount,
-            verifyStatus: 3
+            refundTime: new Date(),
         }, { where: { orderNumber }, transaction }),
         // 恢复库存 
         restoreStock: restorePackageStock,
@@ -452,8 +452,8 @@ const refundHandlers = {
     hotel: {
         orderType: 3,
         model: HotelOrder,
-        statusField: 'status',
-        refundableStatuses: [2, 4],
+        statusField: 'payStatus',
+        refundableStatuses: [2, 3],
         amountField: 'totalPrice',
         // 酒店退款：支持强制退款 + 阶梯扣款
         calcRefund: (order, { forceRefund, reason }) => {
@@ -476,9 +476,9 @@ const refundHandlers = {
             };
         },
         updateRefunded: (orderNumber, refundAmount, transaction) => HotelOrder.update({
-            status: 5,
+            payStatus: 4,
             refundAmount,
-            verifyStatus: 3
+            refundTime: new Date(),
         }, { where: { orderNumber }, transaction }),
         restoreStock: restoreHotelStock,
         getRefundRecordExtras: (order) => ({
@@ -492,7 +492,7 @@ const refundHandlers = {
         orderType: 4,
         model: ParkingReservation,
         statusField: 'payStatus',
-        refundableStatuses: [2], // 可退状态：已支付（payStatus=2）
+        refundableStatuses: [3], // 可退状态：已完成（停车支付成功即核销完成，仅管理员可强制退款）
         amountField: 'orderAmount', // 退款金额字段名
         calcRefund: (order) => ({ // 计算退款金额（停车：全额退）
             refundAmount: order.orderAmount,
@@ -500,11 +500,11 @@ const refundHandlers = {
             refundRuleDesc: '',
             isForceRefundFlag: false,
         }),
-        // 已支付订单退款：payStatus 置为已退款(3)；未开始/进行中的预约置为已取消(2)以释放车位时段，已完成的保留完成状态
+        // 退款：payStatus 置为已退款(4)，时段自动释放（车位占位判断为 payStatus notIn [4,5]）
         updateRefunded: (orderNumber, refundAmount, transaction) => ParkingReservation.update({
-            payStatus: 3,
-            status: sequelize.literal('CASE WHEN status IN (0, 1) THEN 2 ELSE status END'),
-            cancelReason: '已退款自动取消',
+            payStatus: 4,
+            refundTime: new Date(),
+            cancelReason: '管理员强制退款',
         }, { where: { orderNumber }, transaction }),
         //释放车位时段（预约单取消后时段自动可用）
         restoreStock: restoreParkingStock,
@@ -643,9 +643,11 @@ exports.refund = async (req, res) => {
             ? `${userID ? '用户申请' : '后台操作'}退款-${refundRuleDesc}`
             : (userID ? "用户申请退款" : "后台操作退款");
 
+        // 修改退款记录
         await RefundOrder.create({
             refundNo: refundResult.tradeNo,
             orderNo: order.orderNumber,
+            userId: userID || adminId,
             userPhone: order.userPhone || order.phone, // 停车预约字段为 phone，其他业务为 userPhone
             refundAmount,
             refundReason: refundReasonText,
@@ -654,6 +656,7 @@ exports.refund = async (req, res) => {
             auditorName: operatorName,
             refundType: isForceRefundFlag ? 2 : 1,
             orderType: matchedHandler.orderType,
+            refundTime: new Date(),
             auditTime: userID ? null : new Date(),
         }, { transaction });
 
@@ -689,6 +692,12 @@ exports.refund = async (req, res) => {
 // ============================================================
 // 上传图片
 exports.uploadImg = async (req, res) => {
+    const category = req.query.category || 'common'; // 默认为common
+    console.log("图片上传分类后端:", category);
+    if (!allowedCategory(category)) {
+        return res.json(util.fail('非法的上传分类'));
+    }
+
     try {
         singleFileUpload(req, res, async function (error) {
             if (error) {
@@ -699,6 +708,7 @@ exports.uploadImg = async (req, res) => {
             }
             try {
                 const { path, filename } = req.file;
+                console.log("图片上传成功后端:", path, filename);
                 let imgRoute = {
                     imgRoute: path + "/" + filename,
                     file: req.file,
@@ -713,21 +723,14 @@ exports.uploadImg = async (req, res) => {
     }
 };
 
-// 点击删除图片
-exports.deleteImg = async (req, res, next) => {
-    try {
-        const { deleteImageList } = req.body;
-        if (!Array.isArray(deleteImageList)) return res.json(util.fail("传递信息有误"));
-        let answer = await deleteImage(deleteImageList);
-        if (answer.status != 200) return res.json(util.fail("删除失败"));
-        return res.json(util.success("", "删除图片"));
-    } catch (error) {
-        return res.json(util.fail(error));
-    }
-};
-
 // 小程序图片上传（上传至阿里云 OSS，返回完整可访问 URL）
 exports.uploadWxImg = async (req, res) => {
+    const category = req.query.category || 'common'; // 默认为common
+    console.log("图片上传分类:", category);
+    if (!allowedCategory(category)) {
+        return res.json(util.fail('非法的上传分类'));
+    }
+
     try {
         singleFileUpload(req, res, async function (error) {
             if (error) {
@@ -739,6 +742,7 @@ exports.uploadWxImg = async (req, res) => {
             try {
                 // multer-aliyun-oss 返回的 req.file.url 为 OSS 完整访问地址
                 const { url, path, filename } = req.file;
+                console.log("图片上传成功:", url, path, filename);
                 return res.json(util.success("上传文件信息成功", {
                     imgUrl: url,                      // 完整 URL，小程序直接使用
                     imgRoute: path + "/" + filename,  // OSS 相对路径
@@ -752,6 +756,47 @@ exports.uploadWxImg = async (req, res) => {
         return res.json(util.fail(error.message || error));
     }
 };
+
+// 图片目录白名单判断
+function allowedCategory(category) {
+    // 分类白名单（和 aliyun.js 保持一份，或抽成公共常量）
+    const ALLOWED_CATEGORIES = [
+        'avatar', // 用户头像
+        'ticket', // 票务图片
+        'banner', // 轮播图
+        'popup', // 弹窗图片
+        'performance', // 演出图片
+        'hotel', // 酒店图片
+        'package', // 套餐图片
+        'parking', // 停车图片
+        'camp',  // 露营图片
+        'activity', // 活动图片
+        'strategy', // 策略图片
+        'sport',  // 运动图片
+        'relax', // 休闲图片
+        'food', // 餐饮图片
+        'shopping', // 购物图片
+        "bus", // 观光车图片
+        'service', // 游客服务图片
+        'feedback', // 意见反馈图片
+        'common'  // 通用图片
+    ];
+    return ALLOWED_CATEGORIES.includes(category);
+}
+
+// 点击删除图片
+exports.deleteImg = async (req, res, next) => {
+    try {
+        const { deleteImageList } = req.body;
+        if (!Array.isArray(deleteImageList)) return res.json(util.fail("传递信息有误"));
+        let answer = await deleteImage(deleteImageList);
+        if (answer.status != 200) return res.json(util.fail("删除失败"));
+        return res.json(util.success("", "删除图片"));
+    } catch (error) {
+        return res.json(util.fail(error));
+    }
+};
+
 
 
 

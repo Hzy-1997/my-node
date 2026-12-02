@@ -1,6 +1,46 @@
 /**
  * 模型关联配置文件
  * 集中管理所有模型之间的关联关系，避免循环引用问题
+ *
+ * ============ 三种关联关系用法说明 ============
+ *
+ * 一、hasMany（一对多）：一个 A 对应多个 B，外键定义在 B 表
+ *    语法：A.hasMany(B, { foreignKey, sourceKey, as, onDelete, onUpdate })
+ *    - foreignKey：外键字段，定义在 B（目标模型）表中
+ *    - sourceKey：A（源模型）表中用于关联的字段，默认为主键
+ *    - as：别名，查询时通过 include: [{ model: B, as: '别名' }] 引用
+ *    查询：A.findAll({ include: [{ model: B, as: 'xxx' }] }) → 结果为数组
+ *    示例：Member.hasMany(Order) → 一个会员有多笔订单（订单表持有 memberId）
+ *
+ * 二、belongsTo（多对一，属于）：B 属于 A，外键定义在 B 表（当前模型自己持有外键）
+ *    语法：B.belongsTo(A, { foreignKey, targetKey, as, onDelete, onUpdate })
+ *    - foreignKey：外键字段，定义在 B（当前模型）表中
+ *    - targetKey：A（目标模型）表中用于关联的字段，默认为主键
+ *    查询：B.findAll({ include: [{ model: A, as: 'xxx' }] }) → 结果为单个对象
+ *    示例：Order.belongsTo(Member) → 订单归属某个会员（订单表持有 memberId）
+ *    注意：hasMany 与 belongsTo 成对出现，描述同一条外键关系的两个查询方向
+ *
+ * 三、belongsToMany（多对多）：A 与 B 互为多对多，需通过中间表 C 关联
+ *    语法：A.belongsToMany(B, { through: C, foreignKey, otherKey, as })
+ *    - through：中间表模型（存储两端的关联关系）
+ *    - foreignKey：中间表中指向 A（当前模型）的外键
+ *    - otherKey：中间表中指向 B（目标模型）的外键
+ *    查询：A.findAll({ include: [{ model: B, as: 'xxx' }] }) → 结果为数组
+ *    示例：User.belongsToMany(Role, { through: UserRole })
+ *         → 一个用户可以有多个角色，一个角色也可以属于多个用户
+ *
+ * 公共配置项：
+ *    - onDelete：删除主表记录时对子表的处理，CASCADE（级联删除）/ SET NULL（置空）/ RESTRICT（禁止删除）
+ *    - onUpdate：更新主表关联键时子表的处理，通常为 CASCADE（级联更新）
+ *    - hooks: true：让 onDelete 的级联行为通过钩子在应用层执行（配合 paranoid 或无外键约束时使用）
+ *
+ * 查询示例：
+ *    // 一对多：查会员并带出其所有订单（orders 为数组）
+ *    Member.findAll({ include: [{ model: Order, as: 'orders' }] })
+ *    // 反向：查订单并带出所属会员（member 为单个对象）
+ *    Order.findAll({ include: [{ model: Member, as: 'member' }] })
+ *    // 多对多：查用户并带出其所有角色（数组）
+ *    User.findAll({ include: [{ model: Role, as: 'Roles' }] })
  */
 
 // 导入所有模型
@@ -9,6 +49,7 @@ const { Order } = require('./orderModel/index');
 const { RefundOrder } = require('./refundModel/index');
 const { Hotel } = require('./hotelModel/hotel');
 const { RoomType } = require('./hotelModel/roomType');
+const { HotelOrder } = require('./hotelModel/hotelOrder');
 const { RoomPackage } = require('./hotelModel/roomPackage');
 const { RoomPriceRule } = require('./hotelModel/roomPriceRule');
 const { RoomDatePrice } = require('./hotelModel/roomDatePrice');
@@ -31,6 +72,9 @@ const { ParkingSpot } = require('./appointment/parkingSpotModel');
 const { ScenicBus } = require('./appointment/scenicBusModel');
 const { ScenicBusOrder } = require('./appointment/scenicBusOrderModel');
 const { ScenicBusOrderTicket } = require('./appointment/scenicBusOrderTicketModel');
+const { Reminder } = require("./reminderModel/index")
+const { Performance } = require('./scenicSpotsModel/performance');
+const { PerformanceSchedule } = require('./scenicSpotsModel/performanceSchedule');
 
 
 
@@ -118,6 +162,24 @@ function setupAssociations() {
         onUpdate: 'CASCADE'
     });
 
+    // ==================== HotelOrder & RoomType 关联 ====================
+
+    HotelOrder.belongsTo(RoomType, {
+        foreignKey: 'roomId',
+        targetKey: 'id',
+        as: 'roomType',
+        onDelete: 'CASCADE',
+        onUpdate: 'CASCADE'
+    })
+
+    RoomType.hasMany(HotelOrder, {
+        foreignKey: 'roomId',
+        sourceKey: 'id',
+        as: 'hotelOrders',
+        onDelete: 'CASCADE',
+        onUpdate: 'CASCADE'
+    })
+
     // ==================== RoomPackage & RoomPriceRule 关联 ====================
     RoomPackage.hasOne(RoomPriceRule, {
         foreignKey: 'room_package_id',
@@ -133,6 +195,20 @@ function setupAssociations() {
         as: 'package',
         onDelete: 'CASCADE',
         onUpdate: 'CASCADE'
+    });
+
+    // ==================== Order & Ticket 关联（票务订单）====================
+    // 注意：goodsId 是多态字段（orderType=1 指向票务，2 指向套餐），不做级联删除
+    Order.belongsTo(Ticket, {
+        foreignKey: 'goodsId',
+        targetKey: 'id',
+        as: 'ticket'
+    });
+
+    Ticket.hasMany(Order, {
+        foreignKey: 'goodsId',
+        sourceKey: 'id',
+        as: 'orders'
     });
 
     // ==================== Ticket & PriceRule 关联 ====================
@@ -218,6 +294,40 @@ function setupAssociations() {
         foreignKey: 'ticketId',
         targetKey: 'id',
         as: 'ticketType',
+        onDelete: 'CASCADE',
+        onUpdate: 'CASCADE'
+    })
+
+    // campOrders & Campsite（订单 -> 营地）
+    campOrders.belongsTo(Campsite, {
+        foreignKey: 'campsiteId',
+        targetKey: 'id',
+        as: 'campsite',
+        onDelete: 'CASCADE',
+        onUpdate: 'CASCADE'
+    })
+
+    Campsite.hasMany(campOrders, {
+        foreignKey: 'campsiteId',
+        sourceKey: 'id',
+        as: 'orders',
+        onDelete: 'CASCADE',
+        onUpdate: 'CASCADE'
+    })
+
+    // campOrders & CampSession（订单 -> 场次）
+    campOrders.belongsTo(CampSession, {
+        foreignKey: 'sessionId',
+        targetKey: 'id',
+        as: 'session',
+        onDelete: 'CASCADE',
+        onUpdate: 'CASCADE'
+    })
+
+    CampSession.hasMany(campOrders, {
+        foreignKey: 'sessionId',
+        sourceKey: 'id',
+        as: 'orders',
         onDelete: 'CASCADE',
         onUpdate: 'CASCADE'
     })
@@ -527,9 +637,23 @@ function setupAssociations() {
         onUpdate: 'CASCADE'
     });
 
+    // ==================== PackageOrderDetail & ProductPackage 关联（所属套餐）====================
+    PackageOrderDetail.belongsTo(ProductPackage, {
+        foreignKey: 'packageId',
+        targetKey: 'id',
+        as: 'package'
+    });
+
+    ProductPackage.hasMany(PackageOrderDetail, {
+        foreignKey: 'packageId',
+        sourceKey: 'id',
+        as: 'orderDetails'
+    });
+
     // ==================== PackageOrderDetail & RoomPackage 关联（酒店房型）====================
+    // 注意：foreignKey 用模型里已定义的属性名（驼峰），实际列名 room_package_id 由 underscored 自动映射
     PackageOrderDetail.belongsTo(RoomPackage, {
-        foreignKey: 'room_package_id',
+        foreignKey: 'roomPackageId',
         targetKey: 'id',
         as: 'roomPackage',
         onDelete: 'SET NULL',
@@ -537,7 +661,7 @@ function setupAssociations() {
     });
 
     RoomPackage.hasMany(PackageOrderDetail, {
-        foreignKey: 'room_package_id',
+        foreignKey: 'roomPackageId',
         sourceKey: 'id',
         as: 'orderDetails',
         onDelete: 'SET NULL',
@@ -546,7 +670,7 @@ function setupAssociations() {
 
     // ==================== PackageOrderDetail & Ticket 关联（门票）====================
     PackageOrderDetail.belongsTo(Ticket, {
-        foreignKey: 'ticket_id',
+        foreignKey: 'ticketId',
         targetKey: 'id',
         as: 'ticket',
         onDelete: 'SET NULL',
@@ -554,7 +678,7 @@ function setupAssociations() {
     });
 
     Ticket.hasMany(PackageOrderDetail, {
-        foreignKey: 'ticket_id',
+        foreignKey: 'ticketId',
         sourceKey: 'id',
         as: 'orderDetails',
         onDelete: 'SET NULL',
@@ -563,7 +687,7 @@ function setupAssociations() {
 
     // ==================== PackageOrderDetail & PriceRule 关联（门票价格规则）====================
     PackageOrderDetail.belongsTo(PriceRule, {
-        foreignKey: 'ticket_price_rule_id',
+        foreignKey: 'ticketPriceRuleId',
         targetKey: 'id',
         as: 'ticketPriceRule',
         onDelete: 'SET NULL',
@@ -571,14 +695,69 @@ function setupAssociations() {
     });
 
     PriceRule.hasMany(PackageOrderDetail, {
-        foreignKey: 'ticket_price_rule_id',
+        foreignKey: 'ticketPriceRuleId',
         sourceKey: 'id',
         as: 'orderDetails',
         onDelete: 'SET NULL',
         onUpdate: 'CASCADE'
     });
 
+    // ==================== Reminder & Member 关联（用户）====================
+    Reminder.belongsTo(Member, {
+        foreignKey: 'userId', // 订阅提醒的用户ID  Reminder表中的userId
+        targetKey: 'id', // Member表中的ID
+        as: 'member',  // 关联的用户模型别名
+        onDelete: 'CASCADE', // 当用户被删除时，关联的提醒也会被删除
+        onUpdate: 'CASCADE' // 当用户信息更新时，关联的提醒也会被更新
+    });
+
+    Member.hasMany(Reminder, {
+        foreignKey: 'userId', // 订阅提醒的用户ID  Member表中的userId
+        sourceKey: 'id', // Reminder表中的ID
+        as: 'reminders', // 关联的提醒模型别名
+        onDelete: 'SET NULL', // 当用户被删除时，关联的提醒也会被删除
+        onUpdate: 'CASCADE' // 当用户信息更新时，关联的提醒也会被更新
+    });
+
+    // ==================== Reminder & Performance 关联（演出）====================
+    Reminder.belongsTo(Performance, {
+        foreignKey: 'projectId', // 订阅提醒的演出ID  Reminder表中的performanceId
+        targetKey: 'id', // Performance表中的ID
+        as: 'performance', // 关联的演出模型别名
+        onDelete: 'CASCADE', // 当演出被删除时，关联的提醒也会被删除
+        onUpdate: 'CASCADE' // 当演出信息更新时，关联的提醒也会被更新
+    })
+    Performance.hasMany(Reminder, {
+        foreignKey: 'projectId', // 订阅提醒的演出ID  Performance表中的performanceId
+        sourceKey: 'id', // Reminder表中的ID
+        as: 'reminders', // 关联的提醒模型别名
+        onDelete: 'SET NULL', // 当演出被删除时，关联的提醒也会被删除
+        onUpdate: 'CASCADE' // 当演出信息更新时，关联的提醒也会被更新
+    })
+
+
+
+    // ==================== 演艺演出模块关联（Performance / PerformanceSchedule）====================
+    // Performance & PerformanceSchedule（演出 -> 场次，删除演出时级联删除其全部场次）
+    Performance.hasMany(PerformanceSchedule, {
+        foreignKey: 'performanceId',
+        sourceKey: 'id',
+        as: 'schedules',
+        onDelete: 'CASCADE',
+        onUpdate: 'CASCADE'
+    });
+
+    PerformanceSchedule.belongsTo(Performance, {
+        foreignKey: 'performanceId',
+        targetKey: 'id',
+        as: 'performance',
+        onDelete: 'CASCADE',
+        onUpdate: 'CASCADE'
+    });
+
     console.log('模型关联关系已建立');
 }
 
-module.exports = { setupAssociations };
+module.exports = {
+    setupAssociations
+};

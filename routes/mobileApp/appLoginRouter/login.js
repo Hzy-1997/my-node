@@ -15,8 +15,10 @@ const { Sequelize, DataTypes } = require('sequelize');
 var jwt = require('jsonwebtoken');
 const util = require("../../../utils/util");
 const axios = require('axios');
+const FormData = require('form-data');
+const multer = require('multer');
 
-const redisService = require('../../../services/redisService');
+const { getWxAccessToken } = require('../AmethodRouter/index.js');
 
 const { APP_ID, ACCESS_SECRET, secretJwt } = require('../../../config/index.js');
 
@@ -27,6 +29,7 @@ const { Member } = require('../../../models/memberModel/index'); // 引入模型
 exports.createMember = async (req, res) => {
     try {
         const { code, userName, avatar } = req.body;
+
         const url = `https://api.weixin.qq.com/sns/jscode2session?appid=${APP_ID}&secret=${ACCESS_SECRET}&js_code=${code}&grant_type=authorization_code`;
         let infor = await axios.get(url)
 
@@ -37,49 +40,44 @@ exports.createMember = async (req, res) => {
 
         const openid = infor.data.openid;
 
-        const urltoken = `https://api.weixin.qq.com/cgi-bin/token?grant_type=client_credential&appid=${APP_ID}&secret=${ACCESS_SECRET}`
-        const response = await axios.get(urltoken)
+        // let accessToken = await getWxAccessToken();
 
         // 查询用户是否已存在
         let user = await Member.findOne({
             where: {
-                openld: openid
+                openId: openid
             }
         });
 
         let userInfo;
         if (user) {
-            // 用户已存在，更新信息
-            user.userName = userName || user.userName;
-            user.avatar = avatar || user.avatar;
-            await user.save();
+            // 用户已存在，不覆盖用户自己设置的头像和昵称
             userInfo = user;
         } else {
-            // 用户不存在，创建新用户
-            let userPayload = {
+            userInfo = await Member.create({
                 userName: userName,
-                openld: openid,
+                openId: openid,
                 avatar: avatar,
-            }
-            userInfo = await Member.create(userPayload)
+            })
         }
 
         let tokenPayload = {
             id: userInfo.id,
             userName: userInfo.userName,
-            openld: openid,
+            openId: openid,
             avatar: userInfo.avatar,
         }
         let token = jwt.sign(tokenPayload, secretJwt.secret, { expiresIn: secretJwt.expiresIn });
 
         res.json(util.success("操作成功", {
             token: token,
-            accessToken: response.data.access_token,
+            // accessToken: accessToken,
         }))
     } catch (error) {
         res.json(util.fail("操作失败"))
     }
 }
+
 
 // 手机号一键登录
 exports.loginByPhone = async (req, res) => {
@@ -104,15 +102,14 @@ exports.loginByPhone = async (req, res) => {
             return res.json(util.fail("手机号解密失败"));
         }
 
-        // 3. 获取access_token（如果需要）
-        const tokenUrl = `https://api.weixin.qq.com/cgi-bin/token?grant_type=client_credential&appid=${APP_ID}&secret=${ACCESS_SECRET}`;
-        const tokenResponse = await axios.get(tokenUrl);
+        // 3. 获取access_token（如果需要） tokenResponse
+        let accessToken = await getWxAccessToken();
 
         // 4. 查询或创建用户
         let user = await Member.findOne({
             where: {
                 [Op.or]: [
-                    { openld: openid },
+                    { openId: openid },
                     { phone: phoneNumber }
                 ]
             }
@@ -121,8 +118,8 @@ exports.loginByPhone = async (req, res) => {
         let userInfo;
         if (user) {
             // 更新用户的openid（如果之前没有）
-            if (!user.openld) {
-                user.openld = openid;
+            if (!user.openId) {
+                user.openId = openid;
                 await user.save();
             }
             userInfo = user;
@@ -130,7 +127,7 @@ exports.loginByPhone = async (req, res) => {
             // 创建新用户
             userInfo = await Member.create({
                 userName: `用户_${phoneNumber.substr(-4)}`, // 默认昵称
-                openld: openid,
+                openId: openid,
                 phone: phoneNumber, // 存储手机号
                 avatar: '', // 可以后续让用户设置
             });
@@ -139,7 +136,7 @@ exports.loginByPhone = async (req, res) => {
         // 5. 生成JWT token
         let userPayload = {
             id: userInfo.id,
-            openld: openid,
+            openId: openid,
             phone: phoneNumber,
             userName: userInfo.userName
         };
@@ -149,7 +146,7 @@ exports.loginByPhone = async (req, res) => {
         // 6. 返回成功
         res.json(util.success("登录成功", {
             token: token,
-            accessToken: tokenResponse.data.access_token,
+            accessToken: accessToken,
             userInfo: {
                 id: userInfo.id,
                 phone: phoneNumber,
@@ -214,7 +211,7 @@ exports.getUserInfo = async (req, res) => {
         // 返回用户信息
         let data = await Member.findOne({
             where: {
-                openld: userInfo.openld
+                openId: userInfo.openId
             },
             attributes: {
                 exclude: ['createdAt', 'updatedAt', 'backupField1', 'backupField2', 'backupField3']
@@ -224,6 +221,8 @@ exports.getUserInfo = async (req, res) => {
         if (!data) {
             return res.json(util.fail("用户信息不存在"));
         }
+
+        // 对敏感字段单独加密，前端解密整体后还需再解一次
         data.dataValues.phone = util.encrypt(data.dataValues.phone)
         data.dataValues.idCard = util.encrypt(data.dataValues.idCard)
         const str = util.encrypt(JSON.stringify(data))
@@ -234,8 +233,8 @@ exports.getUserInfo = async (req, res) => {
 }
 
 // 更新用户信息
-exports.updateUserInfo = async function updateUserInfo(req, res) {
-    const { id, openld } = req.body;
+exports.updateUserInfo = async (req, res) => {
+    const { id } = req.body;
 
     try {
 
@@ -252,12 +251,8 @@ exports.updateUserInfo = async function updateUserInfo(req, res) {
         }
 
         // 处理敏感信息
-
         if (req.body.phone) req.body.phone = util.decrypt(req.body.phone)
         if (req.body.idCard) req.body.idCard = util.decrypt(req.body.idCard)
-
-        console.log("解密了吗？", req.body)
-
         // 更新用户信息
         await Member.update({
             ...req.body,
@@ -268,6 +263,46 @@ exports.updateUserInfo = async function updateUserInfo(req, res) {
 
     } catch (error) {
         res.json(util.fail("操作失败", error));
+    }
+}
+
+// 身份证照片识别
+exports.recognizeIdCard = async (req, res) => {
+
+    try {
+
+        console.log(req.body)
+        if (!req.file) {
+            return res.json(util.fail('请上传图片文件'));
+        }
+
+        if (req.file.size > 2 * 1024 * 1024) {
+            return res.json(util.fail('图片不能超过 2M'));
+        }
+
+        // 1. 构造 form-data，把图片传给微信
+        const form = new FormData();
+        form.append('img', req.file.buffer, {
+            filename: 'idcard.jpg',
+            contentType: req.file.mimetype,
+        });
+
+        let accessToken = await getWxAccessToken();
+        const wxUrl = `https://api.weixin.qq.com/cv/ocr/idcard?access_token=${accessToken}`
+
+
+        // 2. 发起请求到微信服务器
+        const wxRes = await axios.post(wxUrl, form, {
+            headers: form.getHeaders(),
+        });
+
+        // 4. 返回识别结果给前端
+        return res.json(util.success("操作成功", wxRes.data));
+
+    } catch (error) {
+        const detail = error.response?.data || error.message;
+        console.error('身份证识别失败:', detail);
+        res.json(util.fail("操作失败", detail));
     }
 }
 
@@ -290,7 +325,7 @@ exports.updateUserInfo = async function updateUserInfo(req, res) {
 //         }
 
 //         // ========== 【新增】第 1 步：生成缓存 key ==========
-//         const cacheKey = `user:info:${userInfo.openld}1`;
+//         const cacheKey = `user:info:${userInfo.openId}1`;
 
 //         // ========== 【新增】第 2 步：尝试从 Redis 获取 ==========
 //         let cachedData = await redisService.getFun(cacheKey);
@@ -303,7 +338,7 @@ exports.updateUserInfo = async function updateUserInfo(req, res) {
 //         console.log("是否走数据库查询");
 //         // ========== 第 3 步：缓存未命中，查数据库 ==========
 //         let data = await Member.findOne({
-//             where: { openld: userInfo.openld },
+//             where: { openId: userInfo.openId },
 //             attributes: {
 //                 exclude: ['createdAt', 'updatedAt', 'backupField1', 'backupField2', 'backupField3']
 //             }
